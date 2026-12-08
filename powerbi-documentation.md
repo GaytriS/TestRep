@@ -4,8 +4,8 @@ Last updated: 2026-12-08 | Owner: Nexer
 ## Table of Contents
 1. [Overview](#1-overview)
 2. [Architecture](#2-architecture)
-3. [Semantic Model 1: <BrainChild data>](#3-semantic-model-1-name)
-4. [Semantic Model 2: <BrainChild open layer data>](#4-semantic-model-2-name)
+3. [BrainChild data - semantic model <BrainChild data>](#3-semantic-model-1-name)
+4. [BrainChild open layer data -semantic model <BrainChild open layer data>](#4-semantic-model-2-name)
 5. [Reports](#5-reports)
 6. [Security and Governance](#6-security-and-governance)
 7. [Deployment and Operations](#7-deployment-and-operations)
@@ -31,6 +31,7 @@ Both semantic models are built in the **BrainChild-Orange workspace** using the 
 The open layer ensures that only aggregated statistics for groups with n > 5 are available, with restrictions enforced in the Microsoft Fabric backend.
 
 ### 2.2 Data flow
+```mermaid
 flowchart LR
     A["IH_gold Lakehouse<br/>Gold Delta tables<br/>Patient-level data"] --> B["BrainChild Internal<br/>BrainChild data<br/>Direct Lake"]
     C["IH_open_cube<br/>Aggregated data layer<br/>n > 5"] --> D["BrainChild Open<br/>Aggregated data<br/>Direct Lake"]
@@ -40,7 +41,7 @@ flowchart LR
     classDef node fill:#ffffff,stroke:#333333,color:#000000,stroke-width:1.5px
     class A,B,C,D,E,F node
     linkStyle default stroke:#666666,stroke-width:1.5px
-
+```
     
 ### 2.3 Why Direct Lake
 No data import or scheduled refresh copy of the data; the model reads Delta tables in OneLake.
@@ -63,7 +64,7 @@ Provide a harmonized semantic layer with patient-level clinical and molecular da
 
 ### 3.3 Tables
 | Table | Type (fact/dimension) | Description |
-|---|---|---|---|
+|---|---|---|
 | bi_aptient| Dimension | Patient Dimension: One row per patient record in the Gold layer, containing the question-related variables and their corresponding statuses. |
 | bi_date | Dimension | Date Dimension: One row per calendar day. The diagnosis date is used as the active relationship for filtering. |
 | bi_release | Dimension | Gold Build Metadata: One row identifying the Gold build used by the report, including build ID, build timestamp, layout, profile, digest, labels, and the timestamp of the BI step. |
@@ -193,21 +194,21 @@ These tables are not read from Delta tables in the Lakehouse. They are created i
 ## 5. Reports
 ### 5.1 Report overview
 | Report | Semantic model |
-|---|---|---|---|---|
+|---|---|
 | Cohort Explorer |BrainChild data | 
 | Open aggregated report | BrainChild open layer data | 
 
 ### 5.2 [Cohort Explorer]
 **Purpose:** [1-2 sentences]
 | Page | Description |
-|---|---|---|
-| Start page | | |
+|---|---|
+| Start page | | 
 |Cohort Explorer |  |
 | Cohort Comparison|  |
 | Filter page |  |
 |Single patient view |  |
 
-### 5.2 Overview (start page)
+### 5.2.1 Overview (start page)
 
 **Purpose:** Start page giving a comprehensive summary of patient demographics, diagnosis characteristics, treatment patterns, follow-up status and survival outcomes for the selected patient population.
 
@@ -233,4 +234,159 @@ These tables are not read from Delta tables in the Lakehouse. They are created i
 | Number of Patients by Diagnosis year | Area/line chart | Patients diagnosed per calendar year | bi_date, Number of patients |
 | Number of Patients by Latest follow-up status | Bar chart | Breakdown by latest follow-up status | Latest followup status, Show Top Categories status |
 
+### 5.2.2 Cohort Explorer
+**Purpose:** Overview of the patient cohort, including demographics, clinical characteristics, diagnosis, treatment patterns and follow-up outcomes.
+
+**KPI cards**
+
+| Card | Measure | Notes |
+|---|---|---|
+| Patients | Number of patients | |
+| Hospitals | Number of hospitals | |
+| Median age | Median age (years) | IQR shown via Age spread text IQR |
+| Median followup time | Median followup time (months) | IQR shown via Follow-up spread text IQR |
+
+**Visuals**
+
+| Visual | Type | Content | Key measures / columns |
+|---|---|---|---|
+| Number of Patients by Patient Age Group | Column chart with interval selector | Age at diagnosis grouped by the interval the user chooses | Age band, Band Label, Number of patients in each Band, How many interval Value |
+| Number of Patients by Center | Bar chart | Center where patients were treated | gold_episode[treating_hospital], Number of patients |
+| Number of Patients by Diagnosis Group | Bar chart with drill down | Patient distribution across diagnosis groups | Diagnosis category, Number of patients |
+| Overall survival analysis | Line chart with confidence band | Estimated survival probability over time since diagnosis, shaded area is the 95% confidence interval | KM_Survival, KM_CI_Lower, KM_CI_Upper, KM_Times[Time_Months] |
+| Survival type selector | Buttons | Switches between Overall survival and Progression-free survival | KM_* and PFS_* measures |
+| Numbers at risk | Table / chart below the survival curve | Patients at risk over time | KM_AtRisk, PFS_N_at_risk |
+| Number of Patients by Gene Symbol | Bar chart with Top N selector | Most frequently mutated genes | gold_genomic_marker[gene_symbol], Rank mutation, Show Top N mutation |
+| Number of Patients by COSMIC signature | Bar chart | Top 6 most frequently mutated signatures | gold_orange_patient_signature[signature], Number of patients |
+| Number of patients per DNA methylation class | Column chart | Distribution of DNA methylation classes | gold_condition[methylation_comment_text], Number of patients |
+| Treatment response | Donut chart | Treatment response (partly cut off in screenshot) | [confirm field] |
+| TMB (tumour mutational burden) | Column chart | Patient distribution by TMB  | gold_orange_patient[tumor_mutational_burden_status] [confirm] |
+| Patient view | Table | List of patients in the current selection with patient key, gender, age at diagnosis, diagnosis category, diagnosis date, latest follow-up status and latest follow-up date | bi_patient[patient_key], gold_patient_cohort[gender_code], bi_patient[age_at_diagnosis], Diagnosis category, bi_patient[diagnosis_date], Latest followup status, bi_patient[latest_followup_date] |
+| View patient | Button | Opens the patient detail page for the selected patient. Instruction above the table: "1. Select one patient in the table. 2. Click View patient." | Selected patient |
+| Exclude individual patients from the cohort | Slicer (list with search) | Lets users remove individual patients from the cohort. Includes search, Select all and a (Blank) option | bi_patient[patient_key] |
+
+### 5.2.3 Patient filters (Users can navigate to this page from the Cohort Explorer page using the Filter button.)
+
+**Purpose:** Filter page where users refine the patient population before returning to the Cohort Explorer. Opened from the Cohort Explorer and returns via "Back to Cohort Explorer".
+
+**KPI cards**
+
+| Card | Measure | Notes |
+|---|---|---|
+| Matching patients | Number of patients | Patients matching the selected criteria |
+| Active filters | Active filters | Number of filter fields currently filtered |
+
+**Buttons**
+
+| Button | Function |
+|---|---|
+| Back to Cohort Explorer | Returns to the Cohort Explorer page |
+| Apply filters | Applies the selected filters [confirm behaviour, greyed out when nothing is selected] |
+| Clear all filters | Resets all filters on the page |
+
+**Filters (grouped by section)**
+
+| Section | Filter | Field |
+|---|---|---|
+| Demographics | Age at diagnosis (range slider) | bi_patient[age_at_diagnosis] |
+| Demographics | Gender | gold_patient_cohort[gender_code] |
+| Demographics | Center | gold_episode[treating_hospital] |
+| Diagnosis | Diagnosis date (date range slider) | bi_patient[diagnosis_date] |
+| Diagnosis | Primary diagnosis | bi_patient[primary_diagnosis_label] [confirm] |
+| Diagnosis | Stage | gold_tumor_stage[stage_value] |
+| Diagnosis | Primary/Relapse | [confirm field] |
+| Diagnosis | Anatomical location | gold_condition[laterality] [confirm, may be another field] |
+| Clinical information | Symptom | gold_clinical_finding[finding] [confirm] |
+| Clinical information | Syndrom | gold_family_predisposition[category] [confirm] |
+| Clinical information | Latest follow-up status | Latest followup status |
+| Treatment | Treatment type | bi_patient[treatment_group] |
+| Treatment | Treatment response | [confirm field] |
+| Treatment | Drug | gold_drug_administration[drug_source_value] |
+| Treatment | Targeted therapy | bi_patient[targeted_therapy_primary] |
+| Treatment | Protocol | gold_episode[trial_protocol_access] |
+| Molecular | Morphology | gold_condition[icd_o3_morphology] |
+| Molecular | Topography | [confirm field] |
+| Molecular | Marker name | gold_genomic_marker[marker_name] |
+| Molecular | Marker result | gold_genomic_marker[result] |
+| Molecular | MSI-status | gold_orange_patient[microsatellite_status] |
+| Molecular | COSMIC-signatur | gold_orange_patient_signature[signature] |
+| Molecular | SNV_indel | gold_orange_gene_event[event_family] [confirm] |
+| Molecular | TMB status | gold_orange_patient[tumor_mutational_burden_status] |
+| Molecular | DNA-methylation class | gold_condition[methylation_comment_text] |
+| Molecular | Variant type | gold_orange_variant[type] |
+| Molecular | Variant gene | gold_orange_variant[gene] |
+
+### 5.2.4 Cohort Comparison
+
+**Purpose:** Filter page where users refine the patient population before returning to the Cohort Explorer. Opened from the Cohort Explorer and returns via "Back to Cohort Explorer".
+Same as Cohort explorer - This page will be used to compare cohorts. Its development should therefore take place once the cohort exploration functionality is ready.
+
+### 5.2.5 Single patient view (drillthrough page)
+
+**Purpose:** Detail page showing the full clinical profile of one selected patient, including demographics, diagnosis, treatment, follow-up and molecular findings. Opened from the Patient view table on the Cohort Explorer page by selecting one patient and clicking "View patient".
+
+This page needs to be developed, as it was out of scope during the initial report development. A mock-up has been created to demonstrate how the drill-through functionality will work, providing a detailed view of an individual patient.
+
+
+## 6. Security and Governance
+
+### 6.1 Access and authentication
+| Item | Value |
+|---|---|
+| Delivery | Report embedded in a web portal |
+| User authentication | BankID, handled by the web portal |
+| Workspace access | End users have no access to the Fabric workspace |
+| Embedding model | [App owns data (service principal / embed token) / other, confirm] |
+| Authorization to Power BI | Portal backend authenticates to Power BI with [service principal / master user, confirm] and generates embed tokens |
+
+### 6.2 Row-level and object-level security
+Row-level security (RLS) and object-level security (OLS) are not used. All users who can open the report see the same data. Access control is enforced by the web portal (BankID login and portal authorization), not by the semantic model.
+
+### 6.3 Data protection
+- Patient keys are hashed (pseudonymised) identifiers.
+- The Patient view table shows gender as "RESTRICTED". [State how this is done: masking in the Lakehouse, or a visual setting.]
+- Spread measures return "Too few patients" when fewer than 2 patients are selected. [Add any other minimum group size rules.]
+- Individual patient records are visible on the Single patient view. [State which portal users are authorized to reach the report.]
+
+### 6.4 Governance
+| Item | Value |
+|---|---|
+| Data lineage | Lakehouse Delta tables → semantic models → reports (see backend docs) |
+| Data owner |  |
+| Portal owner | |
+| Sensitivity label | |
+| Compliance |  |
+
+### 6.5 Risks and responsibilities
+- Because the model has no RLS, security depends entirely on the portal: anyone who can load the embedded report sees all patients in the model.
+- The portal must not expose the embed token or report URL to unauthorized users, and must limit token lifetime.
+- Service principal permissions on the workspace and the model should be limited to what embedding needs.
+
+> **Status:** Testing phase. Security settings will be finalised before go-live.
+
+
+## 7. Deployment
+
+### 7.3.1 Refresh and framing
+- Direct Lake models read Delta tables from OneLake and are updated by refresh (framing). [State whether refresh is scheduled, triggered at the end of the backend pipeline, or manual.]
+- Calculated columns (`Age group`, `Age Group Sort`, `Diagnosis subcategory`, `Diagnosis category`, `Latest followup status`) and calculated tables are recomputed at refresh.
+
+> **Status:** Testing phase. Environments and release process will be finalised before go-live.
+
+## 8. Known Issues and Limitations
+- **Bidirectional relationships** on most relationships can cause ambiguous filter paths and slower queries. Fallback: single direction with a base measure using `CROSSFILTER`.
+  
+> **Status:** Testing phase with synthetic data. This section will be reviewed when real data is available.
+
+## 9. Changelog
+
+| Date | Version | Change | Author |
+|---|---|---|---|
+| 2026-12-08 | 0.1 | Initial documentation of the Power BI solution (testing phase, synthetic data): overview, architecture, semantic model 1, reports, security, deployment and known issues. | [name] |
+| YYYY-MM-DD | | | |
+
+**How to use**
+- Add one row per change to the model, reports or documentation, newest at the bottom (or top, as long as you stay consistent).
+- Record what changed (for example "Added `Age group` calculated column", "Changed Top N default to 10"), not just that something changed.
+- Update the date and version at the top of the document each time.
 
