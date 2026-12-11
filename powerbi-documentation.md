@@ -260,9 +260,9 @@ These tables are not read from Delta tables in the Lakehouse. They are created i
 | View patient | Button | Opens the patient detail page for the selected patient. Instruction above the table: "1. Select one patient in the table. 2. Click View patient." | Selected patient |
 | Exclude individual patients from the cohort | Slicer (list with search) | Lets users remove individual patients from the cohort. Includes search, Select all and a (Blank) option | bi_patient[patient_key] |
 
-# Progression-Free Survival (PFS): Measures and Time Axes
+***Progression-Free Survival (PFS): Measures and Time Axes**
  
-## What They Measure
+# What They Measure
  
 Progression-free survival is the probability that a patient is alive and free from relapse or progression at time *t* after diagnosis. The event is the **first** of relapse/progression or death. Patients with neither event are censored at their last follow-up.
  
@@ -270,9 +270,9 @@ Progression-free survival is the probability that a patient is alive and free fr
 - `bi_patient` holds one row per patient, with `diagnosis_date` and `latest_followup_date`.
 - A relationship is required: `bi_patient[patient_key]` to `gold_followup_event[patient_key]` (one to many).
  
-## Step by Step
+# Step by Step
  
-### 1. `time_axis` and `risk_axis` (the axes)
+# 1. `time_axis` and `risk_axis` (the axes)
 These are tables from the lakehouse, not measures. They are created in a notebook.
  
 | Table | Column | Content | Used for |
@@ -292,7 +292,7 @@ r = spark.range(0, max_axis + 1, 6).select(F.col("id").cast("double").alias("r")
 - Both tables are disconnected (no relationships). Measures read the current value with `MAX(...)`.
 - Rerun the notebook whenever `bi_patient` is updated.
  
-### 2. `PFS_Event`
+# 2. `PFS_Event`
 ```dax
 PFS_Event =
 IF (
@@ -304,7 +304,7 @@ IF (
 - Returns 1 if the patient has at least one row of type `Death` or `Progression/relapse`, otherwise 0.
 - Evaluated once per patient, using the relationship to `gold_followup_event`.
  
-### 3. `PFS_Months`
+# 3. `PFS_Months`
 ```dax
 PFS_Months =
 VAR firstEvent =
@@ -322,7 +322,7 @@ RETURN
 - Only the first event counts. A relapse at month 8 followed by death at month 20 gives an event at month 8.
 - No rounding down, so event times are exact.
  
-### 4. `PFS_Survival` 
+# 4. `PFS_Survival` 
 ```dax
 PFS_Survival =
 VAR tNow = MAX ( time_axis[t] )
@@ -359,7 +359,7 @@ RETURN
 - `MAX(1 - d/n, 1E-9)` prevents `LN(0)` when everyone at risk has the event.
 - Returns blank when `tNow > maxT`, so the curve ends where the data ends.
  
-### 5. `PFS_Greenwood` 
+# 5. `PFS_Greenwood` 
 ```dax
 PFS_Greenwood =
 VAR tNow = MAX ( time_axis[t] )
@@ -383,7 +383,7 @@ RETURN
 - Sums `d / (n * (n - d))` across event times up to `tNow`. This measures the uncertainty of the survival estimate.
 - `DIVIDE` returns blank when `n = d`, which counts as 0.
  
-### 6. `PFS_CI_Lower` and `PFS_CI_Upper` 
+# 6. `PFS_CI_Lower` and `PFS_CI_Upper` 
 ```dax
 PFS_CI_Lower =
 VAR S = [PFS_Survival]
@@ -402,7 +402,7 @@ RETURN IF ( S = 1, 1, IF ( S > 0 && g > 0, POWER ( S, EXP ( -1.96 * SQRT ( g ) /
 - `S = 1` returns 1, which avoids division by `LN(1) = 0`.
 - Blank if `S <= 0` or `g = 0`.
  
-### 7. `PFS_N_at_risk`
+# 7. `PFS_N_at_risk`
 ```dax
 PFS_N_at_risk =
 VAR r = MAX ( risk_axis[r] )
@@ -421,7 +421,7 @@ RETURN
 - Blank when `r > maxT`.
 - A patient with an event exactly at time `r` is still counted at `r`. That is the standard convention.
  
-## Dependencies
+# Dependencies
 ```
 PFS_Event  ----+
 PFS_Months ----+--> PFS_Survival  --+--> PFS_CI_Lower / PFS_CI_Upper
@@ -429,7 +429,7 @@ time_axis -----+--> PFS_Greenwood --+
 risk_axis ----------> PFS_N_at_risk
 ```
  
-## Notation in the DAX
+# Notation in the DAX
  
 | Name | Meaning |
 |---|---|
@@ -440,18 +440,18 @@ risk_axis ----------> PFS_N_at_risk
 | `ti` | One event time inside the loop |
 | `n`, `d` | Number at risk and number of events at `ti` |
  
-# Overall Survival (OS): Measures and Time Axis
+*** Overall Survival (OS): Measures and Time Axis***
  
-## What They Measure 
+# What They Measure 
 Overall survival is the probability that a patient is alive at time *t* after diagnosis. The event is death (regardless of cause). Patients who are still alive are censored at their last follow-up.
  
 - `time_days` is the number of days from diagnosis to the date of death, or to the date of the last follow-up for patients who are still alive.
 - `Event` is TRUE if the patient has died.
 - `bi_patient` holds one row per patient.
  
-## Step by Step
+# Step by Step
  
-### 1. `KM_Times` (the axis) 
+# 1. `KM_Times` (the axis) 
 This is a table from the lakehouse, not a measure. It contains month 0 and the months in which at least one death occurred.
  
 ```sparksql
@@ -469,7 +469,7 @@ SELECT 0 AS Time_Months
 - The table is disconnected (no relationships). Measures read the current value with `MAX(KM_Times[Time_Months])`.
 - Rerun the notebook whenever `bi_patient` is updated, then refresh the table in the semantic model.
  
-### 2. `KM_Survival`
+# 2. `KM_Survival`
 ```dax
 KM_Survival =
 VAR CurrentTime = MAX ( KM_Times[Time_Months] )
@@ -501,7 +501,7 @@ RETURN
 - `PRODUCTX` multiplies (1 - d/n) across all months with deaths up to `CurrentTime`. This is the Kaplan-Meier formula.
 - `COALESCE(Result, 1)` returns 1.0 before the first death.
  
-### 3. `KM_Greenwood`
+# 3. `KM_Greenwood`
 ```dax
 KM_Greenwood =
 VAR CurrentTime = MAX ( KM_Times[Time_Months] )
@@ -529,7 +529,7 @@ RETURN
 - The condition `n > d` prevents division by zero.
 - The value grows over time, because fewer patients remain at risk.
  
-### 4. `KM_CI_Lower` and `KM_CI_Upper`
+# 4. `KM_CI_Lower` and `KM_CI_Upper`
 ```dax
 KM_CI_Lower =
 VAR S  = [KM_Survival]
@@ -549,7 +549,7 @@ RETURN IF ( ISBLANK ( S ) || S = 0, BLANK (), MIN ( 1, S + 1.96 * S * SE ) )
 - Blank if `S` is blank or 0.
 - This is the simple (linear) interval. Near 0% and 100% it can differ slightly from R or SAS. The log-log method used in the PFS measures can replace it.
  
-### 5. `KM_AtRisk` 
+# 5. `KM_AtRisk` 
 ```dax
 KM_AtRisk =
 VAR CurrentTime = MAX ( KM_Times[Time_Months] )
@@ -566,7 +566,7 @@ RETURN
 - This gives the number of patients at risk at each month.
 - A patient who dies in month *t* is still counted at *t*. That is why month 0 and the first death month can show the same number (for example 127 and 127). The patient leaves the count in the next column.
  
-## Dependencies
+# Dependencies
 ```
 KM_Times --> KM_Survival  --+--> KM_CI_Lower / KM_CI_Upper
 KM_Times --> KM_Greenwood --+
