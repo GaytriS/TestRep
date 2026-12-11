@@ -1,4 +1,4 @@
-<img width="4032" height="1053" alt="image" src="https://github.com/user-attachments/assets/2d487bb2-a891-43ac-b587-fe35e60ad153" /># Power BI Solution Documentation
+ Power BI Solution Documentation
 Last updated: 2026-12-08 | Owner: Nexer
 
 ## Table of Contents
