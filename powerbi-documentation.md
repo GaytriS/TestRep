@@ -1,4 +1,4 @@
-# Power BI Solution Documentation
+<img width="4032" height="1053" alt="image" src="https://github.com/user-attachments/assets/2d487bb2-a891-43ac-b587-fe35e60ad153" /># Power BI Solution Documentation
 Last updated: 2026-12-08 | Owner: Nexer
 
 ## Table of Contents
@@ -160,6 +160,7 @@ filtered population.
 | Last updated | Latest `gold_processed_at` from `bi_release`. Shows when gold data was last processed. |
 | Active filters | Counts how many of about 25 filter fields are currently filtered. Used to show or hide "filters applied" indicators. |
 
+
 ### 3.3.1 Helper and parameter tables
 
 These tables are not read from Delta tables in the Lakehouse. They are created in the model (calculated tables or manually entered parameter tables) and only support measures and visuals.
@@ -191,6 +192,7 @@ These tables are not read from Delta tables in the Lakehouse. They are created i
 | bi_patient | Latest followup status | Calculated column (DAX) | Groups `latest_followup_status` (trimmed) into four categories: "Alive, no evidence of disease" (Alive CR-1, Alive in CR-2, Alive UNS relapse not reported, Alive), "Alive, with disease" (Alive under treatment for relapse, Alive with primary tumor), "Deceased" (Deceased, Dead after relapse(s)), and "Lost to follow up" (blank or "Lost to FU"). Any other value returns "Other / Unclassified". | Hardcoded list: new status values fall into "Other / Unclassified" until added to the DAX. Used by `Latest status` and `Category Rank last status`. |
 
 
+
 ## 5. Reports
 ### 5.1 Report overview
 | Report | Semantic model |
@@ -198,15 +200,8 @@ These tables are not read from Delta tables in the Lakehouse. They are created i
 | Cohort Explorer |BrainChild data | 
 | Open aggregated report | BrainChild open layer data | 
 
-### 5.2 [Cohort Explorer]
+### 5.2 Cohort Explorer
 **Purpose:** [1-2 sentences]
-| Page | Description |
-|---|---|
-| Start page | | 
-|Cohort Explorer |  |
-| Cohort Comparison|  |
-| Filter page |  |
-|Single patient view |  |
 
 ### 5.2.1 Overview (start page)
 
@@ -259,11 +254,335 @@ These tables are not read from Delta tables in the Lakehouse. They are created i
 | Number of Patients by Gene Symbol | Bar chart with Top N selector | Most frequently mutated genes | gold_genomic_marker[gene_symbol], Rank mutation, Show Top N mutation |
 | Number of Patients by COSMIC signature | Bar chart | Top 6 most frequently mutated signatures | gold_orange_patient_signature[signature], Number of patients |
 | Number of patients per DNA methylation class | Column chart | Distribution of DNA methylation classes | gold_condition[methylation_comment_text], Number of patients |
-| Treatment response | Donut chart | Treatment response (partly cut off in screenshot) | [confirm field] |
-| TMB (tumour mutational burden) | Column chart | Patient distribution by TMB  | gold_orange_patient[tumor_mutational_burden_status] [confirm] |
+| Treatment response | Donut chart | Treatment response (partly cut off in screenshot) | gold_measurement[value_code] |
+| TMB (tumour mutational burden) | Column chart | Patient distribution by TMB  | gold_orange_patient[tumor_mutational_burden_status] |
 | Patient view | Table | List of patients in the current selection with patient key, gender, age at diagnosis, diagnosis category, diagnosis date, latest follow-up status and latest follow-up date | bi_patient[patient_key], gold_patient_cohort[gender_code], bi_patient[age_at_diagnosis], Diagnosis category, bi_patient[diagnosis_date], Latest followup status, bi_patient[latest_followup_date] |
 | View patient | Button | Opens the patient detail page for the selected patient. Instruction above the table: "1. Select one patient in the table. 2. Click View patient." | Selected patient |
 | Exclude individual patients from the cohort | Slicer (list with search) | Lets users remove individual patients from the cohort. Includes search, Select all and a (Blank) option | bi_patient[patient_key] |
+
+# Progression-Free Survival (PFS): Measures and Time Axes
+ 
+## What They Measure
+ 
+Progression-free survival is the probability that a patient is alive and free from relapse or progression at time *t* after diagnosis. The event is the **first** of relapse/progression or death. Patients with neither event are censored at their last follow-up.
+ 
+- `gold_followup_event` holds the events per patient. Only `Death` and `Progression/relapse` count. `SMN`, `Other` and empty values are ignored.
+- `bi_patient` holds one row per patient, with `diagnosis_date` and `latest_followup_date`.
+- A relationship is required: `bi_patient[patient_key]` to `gold_followup_event[patient_key]` (one to many).
+ 
+## Step by Step
+ 
+### 1. `time_axis` and `risk_axis` (the axes)
+These are tables from the lakehouse, not measures. They are created in a notebook.
+ 
+| Table | Column | Content | Used for |
+|---|---|---|---|
+| `time_axis` | `t` | 0, 0.5, 1.0, 1.5 ... up to the longest PFS time, rounded up to a multiple of 6 | X axis of the curve |
+| `risk_axis` | `r` | 0, 6, 12, 18 ... up to the same maximum | Columns of the at-risk table |
+ 
+```python
+max_months = pfs.agg(F.max("pfs_months")).first()[0]
+max_axis = int(-(-max_months // 6) * 6)          # e.g. 167.3 -> 168
+ 
+t = spark.range(0, max_axis * 2 + 1).select((F.col("id") * 0.5).cast("double").alias("t"))
+r = spark.range(0, max_axis + 1, 6).select(F.col("id").cast("double").alias("r"))
+```
+ 
+- The data decides only how long the axes are. The step sizes (0.5 and 6) are a design choice.
+- Both tables are disconnected (no relationships). Measures read the current value with `MAX(...)`.
+- Rerun the notebook whenever `bi_patient` is updated.
+ 
+### 2. `PFS_Event`
+```dax
+PFS_Event =
+IF (
+    CALCULATE ( COUNTROWS ( gold_followup_event ),
+                gold_followup_event[event_type] IN { "Death", "Progression/relapse" } ) > 0,
+    1, 0
+)
+```
+- Returns 1 if the patient has at least one row of type `Death` or `Progression/relapse`, otherwise 0.
+- Evaluated once per patient, using the relationship to `gold_followup_event`.
+ 
+### 3. `PFS_Months`
+```dax
+PFS_Months =
+VAR firstEvent =
+    CALCULATE ( MIN ( gold_followup_event[event_date] ),
+                gold_followup_event[event_type] IN { "Death", "Progression/relapse" } )
+VAR endDate =
+    IF ( ISBLANK ( firstEvent ), MAX ( bi_patient[latest_followup_date] ), firstEvent )
+RETURN
+    ROUND ( DATEDIFF ( MAX ( bi_patient[diagnosis_date] ), endDate, DAY ) / 30.4375, 4 )
+```
+ 
+- `firstEvent` is the earliest date among the patient's Death and Progression/relapse rows. It is blank if there are none.
+- The end date is `firstEvent` if it exists, otherwise `latest_followup_date` (censored).
+- Time = days from `diagnosis_date` to the end date, divided by 30.4375, rounded to 4 decimals.
+- Only the first event counts. A relapse at month 8 followed by death at month 20 gives an event at month 8.
+- No rounding down, so event times are exact.
+ 
+### 4. `PFS_Survival` 
+```dax
+PFS_Survival =
+VAR tNow = MAX ( time_axis[t] )
+VAR P =
+    CALCULATETABLE (
+        ADDCOLUMNS ( DISTINCT ( bi_patient[patient_key] ), "@t", [PFS_Months], "@e", [PFS_Event] ),
+        REMOVEFILTERS ( bi_patient[patient_key] )
+    )
+VAR maxT    = MAXX ( P, [@t] )
+VAR EvTimes = DISTINCT ( SELECTCOLUMNS ( FILTER ( P, [@e] = 1 && [@t] <= tNow ), "@x", [@t] ) )
+RETURN
+    IF (
+        tNow <= maxT,
+        EXP (
+            SUMX (
+                EvTimes,
+                VAR ti = [@x]
+                VAR n  = COUNTROWS ( FILTER ( P, [@t] >= ti ) )
+                VAR d  = COUNTROWS ( FILTER ( P, [@t] = ti && [@e] = 1 ) )
+                RETURN LN ( MAX ( 1 - DIVIDE ( d, n ), 1E-9 ) )
+            )
+        )
+    )
+```
+ 
+- `tNow = MAX(time_axis[t])` is the time currently being plotted.
+- `P` is a table with one row per patient in the current selection, with columns `@t` (PFS time) and `@e` (event flag).
+  - `REMOVEFILTERS(patient_key)` keeps every selected patient in view at every axis point. Slicers (diagnosis, year, cancer type) still apply.
+  - `DISTINCT` is used instead of `VALUES`, because `VALUES` can add a blank row from a relationship (128 instead of 127 patients).
+- `maxT` is the longest time in the selection.
+- `EvTimes` is the distinct event times up to `tNow`.
+- For each event time, `n` is the number of patients with `@t >= time` (at risk) and `d` is the number of events at that time.
+- The measure sums `LN(1 - d/n)` and takes `EXP` of the sum. This equals the product of (1 - d/n), which is the Kaplan-Meier formula.
+- `MAX(1 - d/n, 1E-9)` prevents `LN(0)` when everyone at risk has the event.
+- Returns blank when `tNow > maxT`, so the curve ends where the data ends.
+ 
+### 5. `PFS_Greenwood` 
+```dax
+PFS_Greenwood =
+VAR tNow = MAX ( time_axis[t] )
+VAR P =
+    CALCULATETABLE (
+        ADDCOLUMNS ( DISTINCT ( bi_patient[patient_key] ), "@t", [PFS_Months], "@e", [PFS_Event] ),
+        REMOVEFILTERS ( bi_patient[patient_key] )
+    )
+VAR EvTimes = DISTINCT ( SELECTCOLUMNS ( FILTER ( P, [@e] = 1 && [@t] <= tNow ), "@x", [@t] ) )
+RETURN
+    SUMX (
+        EvTimes,
+        VAR ti = [@x]
+        VAR n  = COUNTROWS ( FILTER ( P, [@t] >= ti ) )
+        VAR d  = COUNTROWS ( FILTER ( P, [@t] = ti && [@e] = 1 ) )
+        RETURN DIVIDE ( d, n * ( n - d ) )
+    )
+```
+ 
+- Uses the same `P` and event times as `PFS_Survival`.
+- Sums `d / (n * (n - d))` across event times up to `tNow`. This measures the uncertainty of the survival estimate.
+- `DIVIDE` returns blank when `n = d`, which counts as 0.
+ 
+### 6. `PFS_CI_Lower` and `PFS_CI_Upper` 
+```dax
+PFS_CI_Lower =
+VAR S = [PFS_Survival]
+VAR g = [PFS_Greenwood]
+RETURN IF ( S = 1, 1, IF ( S > 0 && g > 0, POWER ( S, EXP (  1.96 * SQRT ( g ) / ABS ( LN ( S ) ) ) ) ) )
+ 
+PFS_CI_Upper =
+VAR S = [PFS_Survival]
+VAR g = [PFS_Greenwood]
+RETURN IF ( S = 1, 1, IF ( S > 0 && g > 0, POWER ( S, EXP ( -1.96 * SQRT ( g ) / ABS ( LN ( S ) ) ) ) ) )
+```
+ 
+- Both use the **log-log** method: `S ^ exp(+/- 1.96 * sqrt(g) / |ln S|)`.
+- 1.96 is the z-value for a 95% confidence interval.
+- The result always stays between 0 and 1, with no clamping needed.
+- `S = 1` returns 1, which avoids division by `LN(1) = 0`.
+- Blank if `S <= 0` or `g = 0`.
+ 
+### 7. `PFS_N_at_risk`
+```dax
+PFS_N_at_risk =
+VAR r = MAX ( risk_axis[r] )
+VAR P =
+    CALCULATETABLE (
+        ADDCOLUMNS ( DISTINCT ( bi_patient[patient_key] ), "@t", [PFS_Months] ),
+        REMOVEFILTERS ( bi_patient[patient_key] )
+    )
+VAR maxT = MAXX ( P, [@t] )
+RETURN
+    IF ( r <= maxT, COUNTROWS ( FILTER ( P, [@t] >= r ) ) )
+```
+ 
+- `r` is the current value from `risk_axis` (0, 6, 12 ...).
+- Counts patients in the selection with PFS time `>= r`: those still followed and event-free.
+- Blank when `r > maxT`.
+- A patient with an event exactly at time `r` is still counted at `r`. That is the standard convention.
+ 
+## Dependencies
+```
+PFS_Event  ----+
+PFS_Months ----+--> PFS_Survival  --+--> PFS_CI_Lower / PFS_CI_Upper
+time_axis -----+--> PFS_Greenwood --+
+risk_axis ----------> PFS_N_at_risk
+```
+ 
+## Notation in the DAX
+ 
+| Name | Meaning |
+|---|---|
+| `t` / `tNow` | Current point on `time_axis` |
+| `r` | Current point on `risk_axis` |
+| `@t` | A patient's own PFS time (`PFS_Months`) |
+| `@e` | A patient's event flag (1 = event, 0 = censored) |
+| `ti` | One event time inside the loop |
+| `n`, `d` | Number at risk and number of events at `ti` |
+ 
+# Overall Survival (OS): Measures and Time Axis
+ 
+## What They Measure 
+Overall survival is the probability that a patient is alive at time *t* after diagnosis. The event is death (regardless of cause). Patients who are still alive are censored at their last follow-up.
+ 
+- `time_days` is the number of days from diagnosis to the date of death, or to the date of the last follow-up for patients who are still alive.
+- `Event` is TRUE if the patient has died.
+- `bi_patient` holds one row per patient.
+ 
+## Step by Step
+ 
+### 1. `KM_Times` (the axis) 
+This is a table from the lakehouse, not a measure. It contains month 0 and the months in which at least one death occurred.
+ 
+```sparksql
+CREATE OR REPLACE TABLE KM_Times AS
+SELECT DISTINCT CAST(FLOOR(time_days / 30.4375) AS INT) AS Time_Months
+FROM bi_patient
+WHERE Event = TRUE
+UNION
+SELECT 0 AS Time_Months
+```
+ 
+- The survival curve is calculated only at these time points. The curve changes only when a death occurs, so these months are enough.
+- Month 0 makes the curve start at 100% and the at-risk table start at all patients.
+- `UNION` removes duplicates, so month 0 appears once.
+- The table is disconnected (no relationships). Measures read the current value with `MAX(KM_Times[Time_Months])`.
+- Rerun the notebook whenever `bi_patient` is updated, then refresh the table in the semantic model.
+ 
+### 2. `KM_Survival`
+```dax
+KM_Survival =
+VAR CurrentTime = MAX ( KM_Times[Time_Months] )
+VAR AllPatients =
+    ADDCOLUMNS (
+        CALCULATETABLE ( bi_patient, ALLSELECTED ( bi_patient ) ),
+        "M", INT ( bi_patient[time_days] / 30.4375 )
+    )
+VAR UniqueTimes = DISTINCT ( SELECTCOLUMNS ( AllPatients, "M", [M] ) )
+VAR LiveBase =
+    ADDCOLUMNS (
+        UniqueTimes,
+        "d", VAR t = [M] RETURN COUNTROWS ( FILTER ( AllPatients, [M] = t && bi_patient[Event] = TRUE () ) ),
+        "n", VAR t = [M] RETURN COUNTROWS ( FILTER ( AllPatients, [M] >= t ) )
+    )
+VAR Result =
+    PRODUCTX (
+        FILTER ( LiveBase, [M] <= CurrentTime && [d] > 0 ),
+        1 - DIVIDE ( [d], [n] )
+    )
+RETURN
+    COALESCE ( Result, 1 )
+```
+ 
+- `CurrentTime = MAX(KM_Times[Time_Months])` is the month currently being plotted on the chart.
+- `AllPatients` includes all patients in the current selection. `ALLSELECTED` preserves your slicers (diagnosis, year, cancer type) but removes the filter from the axis. Each patient is assigned a month column `M = INT(time_days / 30.4375)`.
+- `UniqueTimes` contains the distinct months that occur.
+- `LiveBase` calculates, for each month, `d` (number of deaths during that month) and `n` (number of patients at risk, i.e. those with time >= that month).
+- `PRODUCTX` multiplies (1 - d/n) across all months with deaths up to `CurrentTime`. This is the Kaplan-Meier formula.
+- `COALESCE(Result, 1)` returns 1.0 before the first death.
+ 
+### 3. `KM_Greenwood`
+```dax
+KM_Greenwood =
+VAR CurrentTime = MAX ( KM_Times[Time_Months] )
+VAR AllPatients =
+    ADDCOLUMNS (
+        CALCULATETABLE ( bi_patient, ALLSELECTED ( bi_patient ) ),
+        "M", INT ( bi_patient[time_days] / 30.4375 )
+    )
+VAR UniqueTimes = DISTINCT ( SELECTCOLUMNS ( AllPatients, "M", [M] ) )
+VAR LiveBase =
+    ADDCOLUMNS (
+        UniqueTimes,
+        "d", VAR t = [M] RETURN COUNTROWS ( FILTER ( AllPatients, [M] = t && bi_patient[Event] = TRUE () ) ),
+        "n", VAR t = [M] RETURN COUNTROWS ( FILTER ( AllPatients, [M] >= t ) )
+    )
+RETURN
+    SUMX (
+        FILTER ( LiveBase, [M] <= CurrentTime && [d] > 0 && [n] > [d] ),
+        DIVIDE ( [d], [n] * ( [n] - [d] ) )
+    )
+```
+ 
+- Uses the same `LiveBase` as `KM_Survival`.
+- Sums `d / (n * (n - d))` across death months up to `CurrentTime`. This measures the uncertainty of the survival estimate.
+- The condition `n > d` prevents division by zero.
+- The value grows over time, because fewer patients remain at risk.
+ 
+### 4. `KM_CI_Lower` and `KM_CI_Upper`
+```dax
+KM_CI_Lower =
+VAR S  = [KM_Survival]
+VAR SE = IF ( [KM_Greenwood] > 0, SQRT ( [KM_Greenwood] ), 0 )
+RETURN IF ( ISBLANK ( S ) || S = 0, BLANK (), MAX ( 0, S - 1.96 * S * SE ) )
+ 
+KM_CI_Upper =
+VAR S  = [KM_Survival]
+VAR SE = IF ( [KM_Greenwood] > 0, SQRT ( [KM_Greenwood] ), 0 )
+RETURN IF ( ISBLANK ( S ) || S = 0, BLANK (), MIN ( 1, S + 1.96 * S * SE ) )
+```
+ 
+- `SE = sqrt(Greenwood)`.
+- Lower bound: `S - 1.96 * S * SE`, with a minimum of 0.
+- Upper bound: `S + 1.96 * S * SE`, with a maximum of 1.
+- The value 1.96 is used to calculate the 95% confidence interval.
+- Blank if `S` is blank or 0.
+- This is the simple (linear) interval. Near 0% and 100% it can differ slightly from R or SAS. The log-log method used in the PFS measures can replace it.
+ 
+### 5. `KM_AtRisk` 
+```dax
+KM_AtRisk =
+VAR CurrentTime = MAX ( KM_Times[Time_Months] )
+RETURN
+    COUNTROWS (
+        FILTER (
+            CALCULATETABLE ( bi_patient, ALLSELECTED ( bi_patient ) ),
+            INT ( bi_patient[time_days] / 30.4375 ) >= CurrentTime
+        )
+    )
+```
+ 
+- Counts the patients in the selected population for whom `INT(time_days / 30.4375) >= CurrentTime`.
+- This gives the number of patients at risk at each month.
+- A patient who dies in month *t* is still counted at *t*. That is why month 0 and the first death month can show the same number (for example 127 and 127). The patient leaves the count in the next column.
+ 
+## Dependencies
+```
+KM_Times --> KM_Survival  --+--> KM_CI_Lower / KM_CI_Upper
+KM_Times --> KM_Greenwood --+
+KM_Times --> KM_AtRisk
+```
+ 
+## Notation in the DAX
+| Name | Meaning |
+|---|---|
+| `CurrentTime` | Current month on the axis (`KM_Times[Time_Months]`) |
+| `M` | A patient's own month (`INT(time_days / 30.4375)`) |
+| `t` | One month inside the loop |
+| `d` | Number of deaths in that month |
+| `n` | Number at risk in that month (time >= that month) |
+| `S` | Survival probability at `CurrentTime` |
+| `SE` | Standard error, the square root of the Greenwood value |
 
 ### 5.2.3 Patient filters (Users can navigate to this page from the Cohort Explorer page using the Filter button.)
 
@@ -281,7 +600,7 @@ These tables are not read from Delta tables in the Lakehouse. They are created i
 | Button | Function |
 |---|---|
 | Back to Cohort Explorer | Returns to the Cohort Explorer page |
-| Apply filters | Applies the selected filters [confirm behaviour, greyed out when nothing is selected] |
+| Apply filters | Applies the selected filters  |
 | Clear all filters | Resets all filters on the page |
 
 **Filters (grouped by section)**
@@ -292,25 +611,25 @@ These tables are not read from Delta tables in the Lakehouse. They are created i
 | Demographics | Gender | gold_patient_cohort[gender_code] |
 | Demographics | Center | gold_episode[treating_hospital] |
 | Diagnosis | Diagnosis date (date range slider) | bi_patient[diagnosis_date] |
-| Diagnosis | Primary diagnosis | bi_patient[primary_diagnosis_label] [confirm] |
+| Diagnosis | Primary diagnosis | bi_patient[Diagnosis category]|
 | Diagnosis | Stage | gold_tumor_stage[stage_value] |
-| Diagnosis | Primary/Relapse | [confirm field] |
-| Diagnosis | Anatomical location | gold_condition[laterality] [confirm, may be another field] |
-| Clinical information | Symptom | gold_clinical_finding[finding] [confirm] |
-| Clinical information | Syndrom | gold_family_predisposition[category] [confirm] |
+| Diagnosis | Primary/Relapse | gold_condition[condition_role] |
+| Diagnosis | Anatomical location | gold_condition[laterality] |
+| Clinical information | Symptom | gold_clinical_finding[finding]|
+| Clinical information | Syndrom | gold_family_predisposition[category] |
 | Clinical information | Latest follow-up status | Latest followup status |
 | Treatment | Treatment type | bi_patient[treatment_group] |
-| Treatment | Treatment response | [confirm field] |
+| Treatment | Treatment response | gold_measurement[value_code] |
 | Treatment | Drug | gold_drug_administration[drug_source_value] |
 | Treatment | Targeted therapy | bi_patient[targeted_therapy_primary] |
 | Treatment | Protocol | gold_episode[trial_protocol_access] |
 | Molecular | Morphology | gold_condition[icd_o3_morphology] |
-| Molecular | Topography | [confirm field] |
+| Molecular | Topography | gold_condition[icd10_topography] |
 | Molecular | Marker name | gold_genomic_marker[marker_name] |
 | Molecular | Marker result | gold_genomic_marker[result] |
 | Molecular | MSI-status | gold_orange_patient[microsatellite_status] |
 | Molecular | COSMIC-signatur | gold_orange_patient_signature[signature] |
-| Molecular | SNV_indel | gold_orange_gene_event[event_family] [confirm] |
+| Molecular | SNV_indel | gold_orange_gene_event[event_family]|
 | Molecular | TMB status | gold_orange_patient[tumor_mutational_burden_status] |
 | Molecular | DNA-methylation class | gold_condition[methylation_comment_text] |
 | Molecular | Variant type | gold_orange_variant[type] |
@@ -336,8 +655,8 @@ This page needs to be developed, as it was out of scope during the initial repor
 | Delivery | Report embedded in a web portal |
 | User authentication | BankID, handled by the web portal |
 | Workspace access | End users have no access to the Fabric workspace |
-| Embedding model | [App owns data (service principal / embed token) / other, confirm] |
-| Authorization to Power BI | Portal backend authenticates to Power BI with [service principal / master user, confirm] and generates embed tokens |
+| Embedding model | [App owns data (service principal / embed token) / other] |
+
 
 ### 6.2 Row-level and object-level security
 Row-level security (RLS) and object-level security (OLS) are not used. All users who can open the report see the same data. Access control is enforced by the web portal (BankID login and portal authorization), not by the semantic model.
@@ -368,7 +687,7 @@ Row-level security (RLS) and object-level security (OLS) are not used. All users
 ## 7. Deployment
 
 ### 7.3.1 Refresh and framing
-- Direct Lake models read Delta tables from OneLake and are updated by refresh (framing). [State whether refresh is scheduled, triggered at the end of the backend pipeline, or manual.]
+- Direct Lake models read Delta tables from OneLake and are updated by refresh (framing).
 - Calculated columns (`Age group`, `Age Group Sort`, `Diagnosis subcategory`, `Diagnosis category`, `Latest followup status`) and calculated tables are recomputed at refresh.
 
 > **Status:** Testing phase. Environments and release process will be finalised before go-live.
